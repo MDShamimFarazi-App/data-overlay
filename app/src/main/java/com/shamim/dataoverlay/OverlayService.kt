@@ -1,18 +1,16 @@
 package com.shamim.dataoverlay
 
 import android.app.*
-import android.app.usage.NetworkStats
-import android.app.usage.NetworkStatsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.net.TrafficStats
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.telephony.TelephonyManager
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
@@ -24,7 +22,6 @@ class OverlayService : Service() {
     private lateinit var overlayView: TextView
     private val handler = Handler(Looper.getMainLooper())
 
-    // Tracks which app we're currently measuring, and the byte count when we started
     private var currentPackage: String? = null
     private var baselineBytes: Long = 0L
 
@@ -73,7 +70,7 @@ class OverlayService : Service() {
     private fun getForegroundPackage(): String? {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val end = System.currentTimeMillis()
-        val begin = end - 10_000 // last 10 seconds
+        val begin = end - 10_000
         val events = usm.queryEvents(begin, end)
         var lastPkg: String? = null
         val event = android.app.usage.UsageEvents.Event()
@@ -89,24 +86,10 @@ class OverlayService : Service() {
     private fun getUidBytesForPackage(pkg: String): Long {
         return try {
             val uid = packageManager.getApplicationInfo(pkg, 0).uid
-            val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
-            var total = 0L
-            // empty subscriberId works for wifi; some OEMs need it for mobile too - caught below if it throws
-            val subscriberId = ""
-
-            // Per-UID accurate query (mobile + wifi)
-            for (type in listOf(android.net.ConnectivityManager.TYPE_MOBILE, android.net.ConnectivityManager.TYPE_WIFI)) {
-                try {
-                    val stats = nsm.queryDetailsForUid(type, subscriberId, 0, System.currentTimeMillis(), uid)
-                    val bucket = NetworkStats.Bucket()
-                    while (stats.hasNextBucket()) {
-                        stats.getNextBucket(bucket)
-                        total += bucket.rxBytes + bucket.txBytes
-                    }
-                    stats.close()
-                } catch (e: Exception) { /* permission or no data for this type */ }
-            }
-            total
+            val rx = TrafficStats.getUidRxBytes(uid)
+            val tx = TrafficStats.getUidTxBytes(uid)
+            if (rx == TrafficStats.UNSUPPORTED.toLong() || tx == TrafficStats.UNSUPPORTED.toLong()) 0L
+            else rx + tx
         } catch (e: Exception) {
             0L
         }
@@ -116,7 +99,6 @@ class OverlayService : Service() {
         val pkg = getForegroundPackage() ?: return
 
         if (pkg != currentPackage && pkg != packageName) {
-            // Switched to a new app - reset baseline
             currentPackage = pkg
             baselineBytes = getUidBytesForPackage(pkg)
         }
