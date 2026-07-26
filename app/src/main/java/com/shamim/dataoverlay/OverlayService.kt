@@ -25,6 +25,9 @@ class OverlayService : Service() {
     private var currentPackage: String? = null
     private var baselineBytes: Long = 0L
 
+    private var lastEventQueryTime: Long = System.currentTimeMillis() - 5000
+    private var lastKnownForeground: String? = null
+
     private val POLL_INTERVAL_MS = 1000L
 
     private val updateRunnable = object : Runnable {
@@ -69,18 +72,17 @@ class OverlayService : Service() {
 
     private fun getForegroundPackage(): String? {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val end = System.currentTimeMillis()
-        val begin = end - 10_000
-        val events = usm.queryEvents(begin, end)
-        var lastPkg: String? = null
+        val now = System.currentTimeMillis()
+        val events = usm.queryEvents(lastEventQueryTime, now)
         val event = android.app.usage.UsageEvents.Event()
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             if (event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                lastPkg = event.packageName
+                lastKnownForeground = event.packageName
             }
         }
-        return lastPkg
+        lastEventQueryTime = now
+        return lastKnownForeground
     }
 
     private fun getUidBytesForPackage(pkg: String): Long {
@@ -88,8 +90,7 @@ class OverlayService : Service() {
             val uid = packageManager.getApplicationInfo(pkg, 0).uid
             val rx = TrafficStats.getUidRxBytes(uid)
             val tx = TrafficStats.getUidTxBytes(uid)
-            if (rx == TrafficStats.UNSUPPORTED.toLong() || tx == TrafficStats.UNSUPPORTED.toLong()) 0L
-            else rx + tx
+            if (rx < 0 || tx < 0) 0L else rx + tx
         } catch (e: Exception) {
             0L
         }
