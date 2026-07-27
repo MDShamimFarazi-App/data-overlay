@@ -48,7 +48,7 @@ class OverlayService : Service() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(160, 0, 0, 0))
             setPadding(20, 10, 20, 10)
-            textSize = 14f
+            textSize = 12f
         }
 
         val params = WindowManager.LayoutParams(
@@ -71,44 +71,64 @@ class OverlayService : Service() {
     }
 
     private fun getForegroundPackage(): String? {
-        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val now = System.currentTimeMillis()
-        val events = usm.queryEvents(lastEventQueryTime, now)
-        val event = android.app.usage.UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                lastKnownForeground = event.packageName
+        return try {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents(lastEventQueryTime, now)
+            val event = android.app.usage.UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                    lastKnownForeground = event.packageName
+                }
             }
+            lastEventQueryTime = now
+            lastKnownForeground
+        } catch (e: Exception) {
+            overlayView.text = "FGERR:" + (e.message ?: e.toString()).take(40)
+            null
         }
-        lastEventQueryTime = now
-        return lastKnownForeground
     }
 
-    private fun getUidBytesForPackage(pkg: String): Long {
+    private fun getUidBytesForPackage(pkg: String): Pair<Long, String?> {
         return try {
             val uid = packageManager.getApplicationInfo(pkg, 0).uid
             val rx = TrafficStats.getUidRxBytes(uid)
             val tx = TrafficStats.getUidTxBytes(uid)
-            if (rx < 0 || tx < 0) 0L else rx + tx
+            if (rx < 0 || tx < 0) Pair(0L, "UNSUPPORTED rx=$rx tx=$tx")
+            else Pair(rx + tx, null)
         } catch (e: Exception) {
-            0L
+            Pair(0L, "UIDERR:" + (e.message ?: e.toString()).take(40))
         }
     }
 
     private fun updateOverlay() {
-        val pkg = getForegroundPackage() ?: return
+        val pkg = getForegroundPackage() ?: run {
+            overlayView.text = "no fg pkg"
+            return
+        }
 
         if (pkg != currentPackage && pkg != packageName) {
             currentPackage = pkg
-            baselineBytes = getUidBytesForPackage(pkg)
+            val (bytes, err) = getUidBytesForPackage(pkg)
+            baselineBytes = bytes
+            if (err != null) {
+                overlayView.text = err
+                return
+            }
         }
 
         val pkgToShow = currentPackage
         if (pkgToShow != null && pkgToShow != packageName) {
-            val currentBytes = getUidBytesForPackage(pkgToShow)
+            val (currentBytes, err) = getUidBytesForPackage(pkgToShow)
+            if (err != null) {
+                overlayView.text = err
+                return
+            }
             val used = (currentBytes - baselineBytes).coerceAtLeast(0)
-            overlayView.text = formatBytes(used)
+            overlayView.text = formatBytes(used) + " [" + pkgToShow.takeLast(10) + "]"
+        } else {
+            overlayView.text = "own app: $pkg"
         }
     }
 
