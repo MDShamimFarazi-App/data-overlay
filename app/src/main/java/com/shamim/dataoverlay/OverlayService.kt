@@ -1,12 +1,14 @@
 package com.shamim.dataoverlay
 
 import android.app.*
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.net.TrafficStats
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -93,10 +95,37 @@ class OverlayService : Service() {
     private fun getUidBytesForPackage(pkg: String): Pair<Long, String?> {
         return try {
             val uid = packageManager.getApplicationInfo(pkg, 0).uid
-            val rx = TrafficStats.getUidRxBytes(uid)
-            val tx = TrafficStats.getUidTxBytes(uid)
-            if (rx < 0 || tx < 0) Pair(0L, "UNSUPPORTED rx=$rx tx=$tx")
-            else Pair(rx + tx, null)
+            val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+            val start = 0L
+            val end = System.currentTimeMillis()
+            var total = 0L
+            var lastErr: String? = null
+
+            try {
+                val stats = nsm.queryDetailsForUid(ConnectivityManager.TYPE_WIFI, "", start, end, uid)
+                val bucket = NetworkStats.Bucket()
+                while (stats.hasNextBucket()) {
+                    stats.getNextBucket(bucket)
+                    total += bucket.rxBytes + bucket.txBytes
+                }
+                stats.close()
+            } catch (e: Exception) {
+                lastErr = "WIFIERR:" + (e.message ?: e.toString()).take(30)
+            }
+
+            try {
+                val stats = nsm.queryDetailsForUid(ConnectivityManager.TYPE_MOBILE, "", start, end, uid)
+                val bucket = NetworkStats.Bucket()
+                while (stats.hasNextBucket()) {
+                    stats.getNextBucket(bucket)
+                    total += bucket.rxBytes + bucket.txBytes
+                }
+                stats.close()
+            } catch (e: Exception) {
+                lastErr = (lastErr?.plus(" ") ?: "") + "MOBERR:" + (e.message ?: e.toString()).take(30)
+            }
+
+            Pair(total, if (total == 0L) lastErr else null)
         } catch (e: Exception) {
             Pair(0L, "UIDERR:" + (e.message ?: e.toString()).take(40))
         }
@@ -114,21 +143,20 @@ class OverlayService : Service() {
             baselineBytes = bytes
             if (err != null) {
                 overlayView.text = err
-                return
             }
         }
 
         val pkgToShow = currentPackage
         if (pkgToShow != null && pkgToShow != packageName) {
             val (currentBytes, err) = getUidBytesForPackage(pkgToShow)
-            if (err != null) {
+            if (err != null && currentBytes == 0L) {
                 overlayView.text = err
                 return
             }
             val used = (currentBytes - baselineBytes).coerceAtLeast(0)
-            overlayView.text = formatBytes(used) + " [" + pkgToShow.takeLast(10) + "]"
+            overlayView.text = formatBytes(used)
         } else {
-            overlayView.text = "own app: $pkg"
+            overlayView.text = "own app"
         }
     }
 
